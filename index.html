@@ -388,7 +388,7 @@ class BastionAudio {
             const gain = this.ctx.createGain();
             src.buffer = this.customBgmBuffer;
             src.loop = true;
-            gain.gain.setValueAtTime(0.45, this.ctx.currentTime);
+            gain.gain.setValueAtTime(0.38, this.ctx.currentTime);
             src.connect(gain);
             gain.connect(this.out);
             src.start(0);
@@ -613,6 +613,25 @@ class BastionAudio {
         gain.connect(this.out);
         osc.start(now);
         osc.stop(now + dur + 0.02);
+    }
+
+    playBossLaugh() {
+        if (this.playCustomKey(['boss_laugh'], 1.0)) return;
+        this.playBossRoar();
+    }
+
+    playBossMid() {
+        if (this.playCustomKey(['boss_mid'], 1.0)) return;
+        this.tone('sawtooth', 140, 70, 0.5, 0.2);
+    }
+
+    playGreenEnemy() {
+        const now = performance.now();
+        if (this._lastGreen && now - this._lastGreen < 350) return false;
+        const keys = Object.keys(this.customBuffers).filter(k => k.startsWith('green_enemy_'));
+        if (!keys.length || this.muted || !this.ctx) return false;
+        this._lastGreen = now;
+        return this.playCustomKey([keys[Math.floor(Math.random() * keys.length)]], 0.8);
     }
 
     playCountBeep(isGo) {
@@ -2224,7 +2243,7 @@ function spawnEnemy(entry, m, hpMult, speedMult) {
         en.roarTimer = 1.3;
         en.animTime = 0;
         state.screenShake = 14;
-        sound.playBossRoar && sound.playBossRoar();
+        sound.playBossLaugh();
         state.banner = { title: 'BOSS INCOMING!', sub: `${FACTION[en.color].name} shield – send ${en.color === 'AMBER' ? 'BLUE' : en.color} cannons!`, colors: [en.color], life: 2.0, maxLife: 2.0, danger: true };
     }
     state.enemies.push(en);
@@ -2381,6 +2400,14 @@ function updateSimulation(rawDt) {
             en.roarTimer -= dt;
             if (en.roarTimer <= 0) en.animTime = 0;
             continue;
+        }
+
+        // Boss voice lines: mid-way growl, then a laugh again when it gets close to the gate
+        if (en.boss) {
+            const pathLen = getRoadLength(wps);
+            const prog = en.pathProgress / Math.max(1, pathLen);
+            if (!en.midSfx && prog >= 0.5) { en.midSfx = true; sound.playBossMid(); state.screenShake = Math.max(state.screenShake, 6); }
+            if (!en.closeSfx && prog >= 0.85) { en.closeSfx = true; sound.playBossLaugh(); }
         }
 
         if (en.attacking) {
@@ -2651,7 +2678,7 @@ function killEnemy(en) {
         sound.playCombo && sound.playCombo(state.combo);
     }
 
-    sound.playEnemyPop(en.species);
+    if (!(en.color === 'GREEN' && !en.boss && sound.playGreenEnemy())) sound.playEnemyPop(en.species);
     spawnParticles(en.x, en.y - 12, '#facc15', en.boss ? 26 : 10);
     spawnParticles(en.x, en.y - 12, FACTION[en.color].shield, en.boss ? 16 : 6);
     spawnFloatingText(en.x, en.y - enemyHeadOffset(en) - 4, `+${gain}`, '#fde047', 0.9, en.boss ? 16 : 12);
@@ -2671,6 +2698,56 @@ function killEnemy(en) {
         });
     }
     updateHUD();
+}
+
+function getRoadLength(wps) {
+    let len = 0;
+    for (let i = 1; i < wps.length; i++) len += Math.hypot(wps[i].x - wps[i - 1].x, wps[i].y - wps[i - 1].y);
+    return len;
+}
+
+// Game audio shipped in ./audio/ (background music + character voice lines)
+const GAME_AUDIO_FILES = [
+    'bgm.mp3', 'boss_laugh.mp3', 'boss_mid.mp3',
+    'green_enemy_1.mp3', 'green_enemy_2.mp3', 'green_enemy_3.mp3', 'green_enemy_4.mp3', 'green_enemy_5.mp3'
+];
+function loadScript(src) {
+    return new Promise(resolve => {
+        const sc = document.createElement('script');
+        sc.src = src;
+        sc.onload = () => resolve(true);
+        sc.onerror = () => resolve(false);
+        document.head.appendChild(sc);
+    });
+}
+
+function base64ToArrayBuffer(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+}
+
+async function loadGameAudio() {
+    // Preferred: one bundled script with every sound (works on any static host)
+    if (await loadScript('./audio/sounds.js') && window.CARGO_AUDIO) {
+        for (const f of GAME_AUDIO_FILES) {
+            if (window.CARGO_AUDIO[f]) {
+                try { await sound.registerAudioFile(f, base64ToArrayBuffer(window.CARGO_AUDIO[f])); } catch (_) {}
+            }
+        }
+        return;
+    }
+    // Fallback: individual mp3 files in ./audio/
+    const raw = await Promise.all(GAME_AUDIO_FILES.map(async f => {
+        try {
+            const r = await fetch(`./audio/${f}`);
+            return r.ok ? { f, buf: await r.arrayBuffer() } : null;
+        } catch (_) { return null; }
+    }));
+    for (const item of raw) {
+        if (item) await sound.registerAudioFile(item.f, item.buf);
+    }
 }
 
 function getGateDoor(m) {
@@ -3887,6 +3964,7 @@ window.onload = function () {
     resizeCanvas();
     selectLevel(1);
     preloadRelativeAssets();
+    loadGameAudio();
 
     const wrapper = document.getElementById('canvas-wrapper');
     wrapper.addEventListener('dragover', (e) => e.preventDefault());
